@@ -1,0 +1,89 @@
+name: Publish existing WebGL build
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release in this repository containing webgl-site.zip and its SHA-256 file
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - name: Download and verify the existing compiled build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^webgl-[A-Za-z0-9._-]+$ ]]
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern webgl-site.zip --pattern webgl-site.zip.sha256
+          sha256sum --check --strict webgl-site.zip.sha256
+          python3 - <<'PY'
+          import hashlib, json, pathlib, stat, zipfile
+          root = pathlib.Path('site')
+          with zipfile.ZipFile('webgl-site.zip') as archive:
+              entries = archive.infolist()
+              names = [entry.filename for entry in entries]
+              if len(names) != len(set(names)) or len(names) > 1000:
+                  raise SystemExit('Duplicate paths or too many files')
+              if sum(entry.file_size for entry in entries) >= 1_000_000_000:
+                  raise SystemExit('Site exceeds the conservative GitHub Pages size budget')
+              for entry in entries:
+                  path = pathlib.PurePosixPath(entry.filename)
+                  if (path.is_absolute() or '..' in path.parts or '\' in entry.filename
+                          or not path.parts or path.parts[0] in ('.git', '.github')
+                          or stat.S_ISLNK(entry.external_attr >> 16)):
+                      raise SystemExit('Unsafe archive path')
+              archive.extractall(root)
+          manifest = json.loads((root / 'hosting-manifest.json').read_text())
+          expected = {'hosting-manifest.json', '.nojekyll'} | set(manifest['files'])
+          file_names = {entry.filename for entry in entries if not entry.is_dir()}
+          if file_names != expected or 'index.html' not in expected:
+              raise SystemExit('Manifest does not match the archive')
+          for name, metadata in manifest['files'].items():
+              path = root / name
+              with path.open('rb') as source:
+                  digest = hashlib.file_digest(source, 'sha256').hexdigest()
+              if path.stat().st_size != metadata['bytes'] or digest != metadata['sha256']:
+                  raise SystemExit('Build file checksum mismatch: ' + name)
+          if manifest.get('public_url') != 'https://sydrox.github.io/potatosandwich-testing/':
+              raise SystemExit('Manifest public_url is not the authorized testing host')
+          print('Verified', len(manifest['files']), 'compiled build files')
+          PY
+      - name: Configure Pages
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: site
+          retention-days: 1
+
+  deploy:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
