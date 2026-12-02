@@ -45,7 +45,7 @@ jobs:
                   raise SystemExit('Site exceeds the conservative GitHub Pages size budget')
               for entry in entries:
                   path = pathlib.PurePosixPath(entry.filename)
-                  if (path.is_absolute() or '..' in path.parts or '\' in entry.filename
+                  if (path.is_absolute() or '..' in path.parts or chr(92) in entry.filename
                           or not path.parts or path.parts[0] in ('.git', '.github')
                           or stat.S_ISLNK(entry.external_attr >> 16)):
                       raise SystemExit('Unsafe archive path')
